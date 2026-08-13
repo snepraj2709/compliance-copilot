@@ -1,120 +1,163 @@
-# Approach
+# Technical architecture
 
-Use Open-core evidence-first hybrid RAG as it has the best balance of accuracy, control, cost, and future scale , the only drawback is it Requires thoughtful ingestion and evaluation.
+## Goal
 
-An evidence-first, version-aware hybrid RAG system built around:
+Build a version-aware compliance copilot that answers questions only from the supplied policy corpus. Every material claim must point to an exact source. If the evidence is missing, conflicting, outdated, or too weak, the system must abstain.
 
-1. Docling for local PDF parsing, OCR, layout, and tables.
-2. PostgreSQL with full-text search, JSONB, and pgvector.
-3. Object storage for immutable original PDFs.
-4. FastAPI, Pydantic, SQLAlchemy, and background ingestion workers.
-5. GPT-5.6 Luna for routing/query understanding and GPT-5.6 Terra for final synthesis.
-6. Deterministic citation, table, authority, and version validation before returning an answer.
-7. Managed document parsing only as a fallback for pages that fail local extraction.
+Use an open-core, evidence-first hybrid RAG architecture. It gives us control over document authority, retrieval, citations, evaluation, and cost without adding infrastructure that the current corpus does not need.
 
-It follows this step by step -
+## Core rules
 
+1. Treat the original PDF as the immutable source of record.
+2. Keep document identity, legal entity, authority, version, and effective dates as first-class metadata.
+3. Retrieve with metadata filters, full-text search, and vector search. Do not rely on embeddings alone.
+4. Keep tables structured. Do not flatten them into prose and expect the LLM to calculate from them.
+5. Build every answer from a bounded evidence package, then verify its claims and citations.
+6. Derive confidence from measurable pipeline signals. Never use the LLM's self-reported confidence.
+7. Prefer an explicit abstention over an unsupported or ambiguous answer.
+
+## System flow
+
+```text
 PDF upload
-   ↓
-Immutable PDF + document/version metadata
-   ↓
-Docling parsing ── low-quality pages → managed parser fallback
-   ↓
-Source spans + sections + structured tables
-   ↓
-PostgreSQL: metadata + text search + pgvector + table rows
-   ↓
-Metadata filters → keyword/vector retrieval → reranking
-   ↓
-Evidence package → LLM answer → claim/citation verification
-   ↓
-Answer or explicit abstention
+  -> immutable file and document-version record
+  -> Docling parse, with OCR only when needed
+  -> extraction validation
+       -> managed parser fallback for failed pages
+  -> sections, source spans, clauses, and structured tables
+  -> PostgreSQL full-text index, embeddings, metadata, and table rows
+  -> metadata filtering and hybrid retrieval
+  -> reranking and evidence-package construction
+  -> LLM synthesis with structured output
+  -> deterministic claim, citation, authority, version, and numeric checks
+  -> grounded answer or explicit abstention
+```
 
+## Technology choices
 
-# Tech Stack -
+| Layer | Choice |
+| --- | --- |
+| Frontend | Next.js, React, TypeScript |
+| API | Python, FastAPI, Pydantic, SQLAlchemy |
+| Database | PostgreSQL with JSONB, full-text search, and pgvector |
+| Original files | S3-compatible object storage with versioning enabled |
+| Parsing | Docling, conditional OCR, managed parser fallback |
+| Background jobs | Redis and Dramatiq initially; move to a managed queue when needed |
+| Retrieval | Metadata filters + PostgreSQL FTS + dense vectors + reciprocal rank fusion |
+| Reranking | Local cross-encoder; evaluate a managed reranker only if it improves the gold set |
+| LLM | GPT-5.6 Luna for routing; GPT-5.6 Terra for final synthesis |
+| Embeddings | `text-embedding-3-large` as the quality baseline; keep it only if it beats the small model |
+| Evaluation | Pytest, a versioned gold set, custom scorers, and Ragas |
+| Observability | OpenTelemetry and Langfuse, or an equivalent trace store |
+| Deployment | Containers on Railway |
 
-| Layer          | Choice                                                       |
-| -------------- | ------------------------------------------------------------ |
-| Frontend       | Next.js, React, TypeScript                                   |
-| API            | Python, FastAPI, Pydantic                                    |
-| Persistence    | PostgreSQL, JSONB, pgvector                                  |
-| Original files | S3-compatible object storage                                 |
-| Parsing        | Docling; conditional OCR; managed fallback                   |
-| Jobs           | Redis with Dramatiq initially; managed queue later        |
-| Retrieval      | PostgreSQL FTS + dense vectors + reciprocal-rank fusion      |
-| Reranking      | Local cross-encoder; optionally Cohere/Jina after evaluation |
-| LLM            | GPT-5.6 Luna router; GPT-5.6 Terra answerer                  |
-| Evaluation     | Pytest, custom gold-set scorer, Ragas                        |
-| Observability  | OpenTelemetry plus Langfuse or equivalent                    |
-| Deployment     | Containers on Railway/Render/Fargate/Cloud Run initially     |
+For the current corpus, use exact vector search. Add HNSW only after measured query latency requires it and recall remains within the release threshold. Keep PostgreSQL as the system of record even if retrieval later moves to OpenSearch or Qdrant.
 
+## Component responsibilities
 
-At 85 pages, use exact vector retrieval rather than approximate search. pgvector documents that exact nearest-neighbour search provides perfect recall; HNSW can be introduced later when latency demands it, accepting its speed/recall tradeoff. It also supports combining vector retrieval with PostgreSQL full-text search.
+### Ingestion service
 
-PostgreSQL can hold document versions, review decisions, sessions, tables, citations, evaluation cases, and embeddings. That avoids operating separate metadata, vector, review, and logging databases.
+- Store the original PDF before parsing it.
+- Calculate a content hash and make ingestion idempotent.
+- Extract document metadata, clauses, page locations, source spans, and tables.
+- Record the parser, OCR, schema, chunker, and embedding versions.
+- Validate page coverage, reading order, table structure, and required metadata.
+- Send only failed or low-confidence pages to the managed parser fallback.
+- Publish a new searchable index version atomically. Never expose a partially ingested document.
 
-Docling runs locally and preserves document structure, tables, OCR results, and reading order instead of flattening everything into plain text.
+### Retrieval service
 
-Managed parsing is paid only for pages where extraction validation fails.
+- Parse the question into entity, jurisdiction, document type, date, and version constraints.
+- Resolve the applicable document set before semantic search.
+- Run full-text and dense-vector retrieval in parallel, then combine the rankings with reciprocal rank fusion.
+- Rerank a bounded candidate set and preserve the original retrieval scores.
+- Retrieve neighboring clauses only when they are needed to preserve meaning.
+- Return an evidence package, not a generated answer.
 
-It supports migration to OpenSearch or Qdrant without changing the authoritative data model.
+### Answer service
 
+- Generate an answer only from the evidence package.
+- Require every material claim to reference one or more citation IDs.
+- Use structured output validated by Pydantic.
+- Run deterministic checks after generation.
+- Return an abstention if any required gate fails.
 
-# Data Design
-Do not store only chunks and embeddings. Use this provenance chain: 
-Answer → Claim → Source span/table cells → Document version → Original PDF
+The main question-answering path should be a deterministic workflow, not an autonomous agent loop. Do not add LangGraph, a graph database, or GraphRAG in V1 unless evaluation proves that a simpler pipeline cannot answer a required question class.
 
-### Every document version should include:
-Document family and identifier.
-Version number and status.
-Legal entity and jurisdiction.
-Document type and authority level.
-Published date.
-Effective-from and effective-to dates.
-Supersedes/superseded-by relationships.
-Content hash.
-Parser, chunker, schema, and embedding versions.
+## Data and provenance model
 
-Use both:
-Valid time: when a policy requirement applied.
-Transaction time: when the system ingested or learned it.
+Preserve this chain for every answer:
 
-Default retrieval should select the active authoritative version as of the requested date. A comparison question should explicitly retrieve both versions. Superseded documents remain searchable for audit questions but must never silently support a current-policy answer.
+```text
+Answer -> Claim -> Source span or table cells -> Document version -> Original PDF
+```
 
-### Tables
-Tables require a separate retrieval path
-Do not turn every table into ordinary prose.
+Each document version must record:
 
-Store:
+- document family and identifier;
+- title, document type, and authority level;
+- version number and status;
+- legal entity and jurisdiction;
+- published, effective-from, and effective-to dates;
+- `supersedes` and `superseded_by` relationships;
+- original file URI and content hash;
+- parser, OCR, schema, chunker, and embedding versions;
+- ingestion status and validation results.
 
-1. The original table structure: rows, columns, merged headers, footnotes, page and bounding box.
-2. Normalized typed values: dates, durations, amounts, percentages, units.
-3. Row-level text representations for semantic retrieval.
+Use bitemporal fields:
+
+- `valid_time`: when the policy requirement applied;
+- `transaction_time`: when the system learned or stored it.
+
+Default retrieval must select the authoritative version that was active on the requested date. If no date is supplied, use the current active version. Superseded documents may support audit or comparison questions, but must never silently support a current-policy answer.
+
+Encode authority and conflict rules as data and deterministic logic. Do not leave them only in the prompt. At minimum, distinguish governing policies, standards, procedures, entity-specific documents, summaries, and superseded material.
+
+## Chunking and citations
+
+- Chunk by document structure and numbered clause, not by a fixed token window alone.
+- Keep clause headings and ancestor headings with each chunk.
+- Split an oversized clause into ordered child chunks that retain the same clause identity.
+- Store page number, bounding box, character offsets, and exact source text for every chunk.
+- Never invent a clause or page reference after generation. Citation locations must come from stored source metadata.
+- Return the smallest source span that fully supports the claim, with enough surrounding context for a reviewer to verify it.
+
+## Tables
+
+Tables use a separate structured retrieval path. Store:
+
+1. The original structure, including rows, columns, merged headers, footnotes, page, and bounding box.
+2. Normalized typed values such as dates, durations, amounts, percentages, and units.
+3. Row-level text for lexical and semantic retrieval.
 4. Cell-level source references for citations.
 
-For numeric or calendar questions:
-1. Retrieve the relevant table.
-2. Execute constrained, deterministic filtering or aggregation.
-3. Give the resulting rows and cell citations to the LLM.
-4. Let LLM explain the result, not calculate it from flattened text.
+For numeric, retention, or calendar questions:
 
-This prevents mistakes such as confusing “seven years” with “seven months” or applying a retention period belonging to another entity.
+1. Retrieve the relevant table using document and metadata filters.
+2. Run constrained filtering or aggregation in application code or SQL.
+3. Pass only the resulting rows and cell citations to the LLM.
+4. Let the LLM explain the result; do not let it calculate from flattened table text.
 
-# LLM Model
-GPT-5.6 Luna: query classification, entity/date extraction, query rewriting, and routine low-risk answers.
-GPT-5.6 Terra: final evidence synthesis and escalated questions.
-GPT-5.6 Sol: evaluation or rare difficult cases—not the default.
-text-embedding-3-large: initial quality baseline; retain it only if it measurably beats the small model.
-A local cross-encoder reranker before generation.
+## Model policy
 
-Note - Before locking the vendor, run the same gold set against GPT-5.6 Terra, Claude Sonnet 5, and Gemini 3.5 Flash. Select by grounded claim accuracy, citation accuracy, abstention, latency, and total cost—not general model benchmarks.
+- Use GPT-5.6 Luna for query classification, entity and date extraction, query rewriting, and low-risk routing.
+- Use GPT-5.6 Terra for final evidence synthesis and escalated questions.
+- Reserve GPT-5.6 Sol for evaluation and rare cases where it produces a measured improvement.
+- Use temperature `0` where supported and pin model snapshots in evaluated environments.
+- Keep model IDs, prompts, reasoning settings, and thresholds in versioned configuration.
+- Keep providers behind small interfaces so they can be replaced without changing the domain model.
 
-# Answer and confidence contract
+Before locking the provider, run the same gold set against GPT-5.6 Terra, Claude Sonnet 5, and Gemini 3.5 Flash. Choose by grounded claim accuracy, citation accuracy, abstention quality, latency, and total cost. General model benchmarks are not a release criterion.
 
-The returned structure should contain:
+## Answer contract
+
+Every response must follow a versioned schema with these fields:
+
+```text
 answer
-claims[], each with citation IDs
-citations[]: document ID, version, entity, clause, page, bounding box, exact source span
+claims[]                  # claim text and supporting citation IDs
+citations[]               # document ID, version, entity, clause, page,
+                          # bounding box, exact source span, file reference
 as_of_date
 authority_resolution
 confidence_band
@@ -122,39 +165,92 @@ confidence_components
 abstained
 abstain_reason
 retrieval_trace_id
-model, prompt, parser, and index versions
+pipeline_versions         # model, prompt, parser, chunker, schema, index
+```
 
-Do not use the LLM’s self-reported confidence. Derive confidence from:
-1. Correct entity/version/authority resolution.
-2. Retrieval coverage.
-3. Percentage of claims supported by citations.
-4. Citation entailment.
-5. Table/numeric validation.
-6. Conflict detection.
-7. Parser confidence.
+Derive confidence from:
 
-If it cannot pass those gates, abstain with a precise reason such as NO_EVIDENCE, AMBIGUOUS_ENTITY, UNRESOLVED_CONFLICT, SUPERSEDED_ONLY, or EXTRACTION_UNRELIABLE.
+- entity, version, date, and authority resolution;
+- retrieval coverage and reranker scores;
+- the percentage of claims supported by citations;
+- citation entailment;
+- table and numeric validation;
+- unresolved conflicts;
+- parser and extraction quality.
 
-# Evaluation strategy
-Build a 100–200-question gold set covering:
-Direct single-clause answers.
-Tables and numeric comparisons.
-Current versus superseded policies.
-Entity-specific near-duplicates.
-Summary versus governing policy.
-Conflicting documents and precedence.
-As-of-date questions.
-Multi-document questions.
-Unanswerable and adversarial questions.
+Do not treat confidence as a generic probability unless it has been calibrated on the gold set. A simple `high`, `medium`, or `low` band with visible components is safer for V1.
 
-### Primary metrics:
-Retrieval Recall@k, MRR, and version/entity filter accuracy.
-Table cell and clause extraction accuracy.
-Claim-level factual precision and recall.
-Citation precision, citation recall, and source-span correctness.
-Answerable-question success rate.
-False-answer rate on unanswerable questions.
-Abstention precision and recall.
-Latency and cost percentiles.
+Use explicit abstention codes:
 
-Use Ragas[https://docs.ragas.io/en/stable/tutorials/rag/] for evaluation, it provides context precision, context recall, and faithfulness, but custom ID-based citation and version/entity tests should be the release gates for this product.
+- `NO_EVIDENCE`
+- `AMBIGUOUS_ENTITY`
+- `AMBIGUOUS_DATE`
+- `UNRESOLVED_CONFLICT`
+- `SUPERSEDED_ONLY`
+- `EXTRACTION_UNRELIABLE`
+- `CITATION_VALIDATION_FAILED`
+
+## Validation gates
+
+Before returning an answer, verify that:
+
+1. Each material claim has a valid citation.
+2. Each citation exists in the retrieved evidence package.
+3. The quoted span supports the claim.
+4. The entity, version, authority, and effective date are applicable.
+5. Numeric and table-derived values match the structured source.
+6. No unresolved conflict changes the answer.
+
+Failure of any required gate must produce an abstention, not a partially grounded answer.
+
+## Evaluation and release criteria
+
+Build a versioned gold set of 100 to 200 questions covering:
+
+- direct clause answers;
+- tables and numeric comparisons;
+- current and superseded versions;
+- entity-specific near-duplicates;
+- summaries versus governing documents;
+- conflicts and precedence rules;
+- as-of-date and multi-document questions;
+- unanswerable and adversarial questions.
+
+Track these metrics:
+
+- Retrieval Recall@k, MRR, and entity/version filter accuracy.
+- Clause and table-cell extraction accuracy.
+- Claim-level factual precision and recall.
+- Citation precision, recall, entailment, and source-span accuracy.
+- Answerable-question success rate.
+- False-answer rate on unanswerable questions.
+- Abstention precision and recall.
+- End-to-end latency and cost percentiles.
+
+Ragas may provide context precision, context recall, and faithfulness. Custom ID-based citation, authority, entity, date, and version tests remain the release gates.
+
+Do not promote a parser, chunker, embedding model, reranker, prompt, or LLM without comparing it against the current baseline on the same frozen test set.
+
+## Security and operations
+
+- Encrypt files and database storage in transit and at rest.
+- Apply tenant and document access filters before retrieval, not after generation.
+- Use least-privilege service identities and keep secrets outside source control.
+- Treat document text and user questions as sensitive. Do not log full content by default.
+- Record trace IDs, timings, token usage, estimated cost, selected evidence IDs, pipeline versions, and validation outcomes.
+- Keep original files, ingestion events, answers, citations, and review decisions auditable.
+
+## Delivery boundaries
+
+V1 includes ingestion, version-aware hybrid retrieval, structured table lookup, cited answers, abstention, evaluation, and basic observability.
+
+V2 adds human review, approve/reject feedback, answer history, prompt and pipeline comparison, and operational dashboards.
+
+Defer these until measurements justify them:
+
+- HNSW or a dedicated vector database;
+- OpenSearch or Qdrant;
+- GraphRAG or a graph database;
+- Kubernetes;
+- fine-tuning;
+- autonomous multi-agent workflows.
