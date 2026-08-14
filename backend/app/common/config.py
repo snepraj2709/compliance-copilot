@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     openai_embedding_dimensions: int = Field(ge=1024, le=1024)
     database_url: SecretStr = Field(min_length=1)
     cors_allowed_origins: str = "http://localhost:3000"
+    retrieval_min_similarity: float = Field(default=0.3, ge=-1.0, le=1.0)
 
     @property
     def cors_origins(self) -> list[str]:

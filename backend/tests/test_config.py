@@ -31,3 +31,16 @@ def test_embedding_dimensions_are_fixed_at_1024() -> None:
             database_url="postgresql+psycopg://test:test@localhost/test",
             _env_file=None,
         )
+
+
+def test_retrieval_similarity_must_be_a_cosine_similarity() -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            openai_api_key="test-key",
+            openai_synthesis_model="gpt-5.6-luna",
+            openai_embedding_model="text-embedding-3-large",
+            openai_embedding_dimensions=1024,
+            database_url="postgresql+psycopg://test:test@localhost/test",
+            retrieval_min_similarity=1.1,
+            _env_file=None,
+        )
