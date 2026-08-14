@@ -2,6 +2,8 @@
 
 This is the document set for the Compliance Copilot exercise. 26 PDFs, about 85 pages.
 
+The six PDFs selected for V0 are in `ingested/`. Their paths are listed in `assignment-files.txt`.
+
 ## What's in here
 
 The documents belong to a made-up financial services group called Northwind. There are policies, subordinate technical standards, operational procedures, and a staff handbook extract.

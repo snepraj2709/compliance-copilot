@@ -50,12 +50,12 @@ Each PDF has a content fingerprint. When the application restarts, it compares t
 
 ## Documents included
 
-- `NFS-POL-001_v2.1_Data_Protection_and_Privacy_Policy.pdf`
-- `NFS-POL-005_v1.2_Third_Party_Risk_and_Incident_Response_Policy.pdf`
-- `NFS-POL-011_v2.0_Records_Retention_Schedule.pdf`
-- `NFS-REG-001_v1.1_Regulatory_Reporting_Calendar.pdf`
-- `NFS-SOP-001_v2.1_Incident_Response_Runbook.pdf`
-- `NFS-SOP-003_v1.2_Data_Subject_Request_Handling_Procedure.pdf`
+- `ingested/NFS-POL-001_v2.1_Data_Protection_and_Privacy_Policy.pdf`
+- `ingested/NFS-POL-005_v1.2_Third_Party_Risk_and_Incident_Response_Policy.pdf`
+- `ingested/NFS-POL-011_v2.0_Records_Retention_Schedule.pdf`
+- `ingested/NFS-REG-001_v1.1_Regulatory_Reporting_Calendar.pdf`
+- `ingested/NFS-SOP-001_v2.1_Incident_Response_Runbook.pdf`
+- `ingested/NFS-SOP-003_v1.2_Data_Subject_Request_Handling_Procedure.pdf`
 
 Ten ready-to-use questions are available in [sample-questions.md](sample-questions.md).
 
