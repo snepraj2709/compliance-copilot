@@ -10,7 +10,7 @@ This document is the implementation contract for the V1 and V2 features in `proj
 
 ### V1
 
-1. Ingest the local policy corpus with one repeatable command.
+1. Start the complete local system with one Docker command that runs incremental corpus ingestion before serving requests.
 2. Provide a chat interface backed by one question API.
 3. Return a structured answer with per-scope claims, citations, confidence, and provenance.
 4. Abstain for any scope whose claims cannot be fully supported.
@@ -30,13 +30,15 @@ Anything else is out of scope for this architecture.
 | Frontend | Next.js, React, TypeScript |
 | API | Python, FastAPI, Pydantic, SQLAlchemy |
 | Database | PostgreSQL with JSONB, full-text search, and pgvector |
-| Original PDFs | Versioned S3-compatible object storage |
+| Corpus files | Fixed PDFs in `policy_corpus/`; PostgreSQL stores each relative path and SHA-256 hash |
 | Parsing | Docling, conditional OCR, then a configured managed-parser fallback |
 | Embeddings | OpenAI `text-embedding-3-large` as the configured V1 default, requested at 1,024 dimensions |
 | Retrieval | Metadata filters, PostgreSQL full-text search, exact pgvector search, and reciprocal rank fusion |
 | Reranking | `sentence-transformers` with pinned `BAAI/bge-reranker-v2-m3` |
 | LLM access | OpenAI API with separate environment-configured models for routing, synthesis, and verification |
 | Evaluation | Pytest, custom metrics, a versioned gold set, and offline Ragas |
+| Local runtime | Docker Compose for the frontend, API, and pgvector PostgreSQL |
+| Deployment | Railway by default; Vercel may host the frontend separately |
 
 Store embeddings as `vector(1024)`. V1 uses exact vector search; it does not require a separate vector database or an approximate index.
 
@@ -59,6 +61,38 @@ Keep `.env` local and ignored by Git. Put only variable names and safe defaults 
 
 Record the resolved model IDs on ingestion runs, answers, verification results, and evaluation runs. Routing, synthesis, and verification models can change without re-ingesting the corpus. A change to the embedding model or dimensions requires new embeddings; the V1 database column remains `vector(1024)`.
 
+### Local and production runtime
+
+Use Docker for a repeatable local setup. `compose.yaml` must start three services:
+
+- `db`: PostgreSQL with pgvector;
+- `api`: the FastAPI application; and
+- `web`: the Next.js application.
+
+Mount `./policy_corpus` read-only at `/app/policy_corpus` in the local API container. Keep the corpus in the API image for production deployments, where the local bind mount is unavailable. V1 and V2 do not use S3, MinIO, or another object-storage service.
+
+The complete local stack starts with one command:
+
+```bash
+docker compose up --build
+```
+
+Compose must enforce this startup sequence:
+
+1. Start `db` and wait for its health check.
+2. Run database migrations in the `api` entrypoint.
+3. Run `make ingest-corpus` in the same entrypoint.
+4. Start FastAPI only when ingestion finishes without a `FAILED` document.
+5. Mark `api` healthy, then start `web`.
+
+`READY_WITH_WARNINGS` permits API startup; `FAILED` stops the API and leaves the frontend unavailable. A first run, changed PDF, or new PDF may make startup slow because parsing and embedding must finish first. When every file hash is already published, ingestion skips parsing, database writes, and OpenAI calls, so startup is much faster. Give PostgreSQL a named volume so its records and vectors survive normal restarts.
+
+Deploy V1 after the frozen evaluation gate passes. The default production layout is one Railway project with separate API, frontend, and pgvector PostgreSQL services. Railway maps the deployable containers to separate services rather than running Compose as one production unit.
+
+Both web services must listen on Railway's `PORT`, expose a health check, and use public domains. The API connects to PostgreSQL through Railway's private service reference. Its container entrypoint must run migrations and the same incremental ingestion command before starting FastAPI. Set a health-check timeout long enough for first-deploy corpus ingestion.
+
+The optional split layout keeps the API and pgvector database on Railway and deploys only `frontend/` to Vercel. Set the frontend's public API URL to the Railway API domain and allow the Vercel production domain in the API's CORS configuration. OpenAI and database credentials remain on Railway and must never be exposed to the frontend.
+
 ## V1 system flow
 
 ```text
@@ -66,7 +100,7 @@ policy_corpus/*.pdf
   -> make ingest-corpus
   -> Docling -> page validation -> OCR -> managed parser
   -> source spans, structured tables, and 1,024-dimensional embeddings
-  -> PostgreSQL and versioned object storage
+  -> PostgreSQL, with provenance back to `policy_corpus/`
 
 POST /api/v1/questions
   -> scope and active-version resolution
@@ -87,13 +121,13 @@ Ingestion runs only through:
 make ingest-corpus
 ```
 
-Do not build an upload or ingestion HTTP endpoint.
+The Docker API entrypoint invokes this command automatically after migrations and before FastAPI starts. Do not build an upload or ingestion HTTP endpoint.
 
 The command must:
 
 1. Scan PDFs under `policy_corpus/` in a stable order and calculate each file's SHA-256 hash before parsing.
 2. Skip a hash that already has a `READY` or `READY_WITH_WARNINGS` document version. A no-change run must make no database changes and no OpenAI calls.
-3. For a new hash, store the original PDF, create or resolve its document version, and process every page.
+3. For a new hash, register its corpus-relative path, create or resolve its document version, and process every page.
 4. Treat a changed file as a new document version while preserving the older version and its vectors.
 5. Retry a `FAILED` hash as a new ingestion attempt against the same document version. Do not create a duplicate version.
 6. Never delete stored data merely because a PDF was removed from the folder.
@@ -137,7 +171,7 @@ Answer -> Claim -> Citation -> Source span or table cells
 
 At minimum, persist documents, document versions, ingestion runs, source spans, tables and cells, embeddings, sessions, questions, answers, claims, citations, evaluation cases, and evaluation runs. V2 adds review and query-log records.
 
-Each document version must carry its document identity, title, type, entity, jurisdiction, authority, version, effective dates, supersession link, file URI, content hash, pipeline versions, and ingestion status.
+Each document version must carry its document identity, title, type, entity, jurisdiction, authority, version, effective dates, supersession link, corpus-relative path, content hash, pipeline versions, and ingestion status.
 
 ### Tables and numeric values
 
@@ -217,7 +251,7 @@ pipeline_versions
 warnings[]
 ```
 
-A citation must identify the document and version, entity, clause or table cells, page, bounding box, exact source span, and stored file reference.
+A citation must identify the document and version, entity, clause or table cells, page, bounding box, exact source span, and corpus-relative file path.
 
 ## 4. Verification, confidence, and abstention
 
@@ -321,10 +355,12 @@ Define V2 review endpoints only when implementing that screen. Do not add them t
 
 ## Implementation order
 
-1. Create the PostgreSQL schema, pgvector migration, provenance constraints, and object-storage adapter.
-2. Implement and test `make ingest-corpus`, including page fallbacks, idempotency, version preservation, and publication rules.
-3. Implement scope resolution, hybrid retrieval, RRF, reranking, structured table lookup, and evidence packages.
-4. Implement configurable synthesis, deterministic validation, batched model verification, confidence bands, and scope-level abstention.
-5. Implement `POST /api/v1/questions`, its JSON and SSE modes, and the chat interface with citation lookup.
-6. Build the frozen evaluation set, run the full pipeline, and enforce the V1 release gates.
-7. Start the two V2 additions only after V1 is accepted.
+1. Add the Dockerfiles, Compose stack, configuration, and local health checks.
+2. Create the PostgreSQL schema, pgvector migration, and provenance constraints.
+3. Implement and test `make ingest-corpus`, including page fallbacks, idempotency, version preservation, and publication rules.
+4. Implement scope resolution, hybrid retrieval, RRF, reranking, structured table lookup, and evidence packages.
+5. Implement configurable synthesis, deterministic validation, batched model verification, confidence bands, and scope-level abstention.
+6. Implement `POST /api/v1/questions`, its JSON and SSE modes, and the chat interface with citation lookup.
+7. Build the frozen evaluation set, run the full pipeline, and enforce the V1 release gates.
+8. Deploy the accepted V1 to Railway, or Railway with a separate Vercel frontend, and run production smoke tests.
+9. Start the two V2 additions only after the V1 deployment passes.
