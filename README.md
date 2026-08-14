@@ -1,38 +1,54 @@
 # Compliance Copilot
 
-Compliance Copilot answers questions about a fixed policy corpus. It retrieves the five closest stored chunks, asks one configured answer model to use only that evidence, and returns the answer with document, section, page, and quote citations. If the evidence does not support an answer, it abstains.
+Compliance Copilot lets you ask questions about six policy documents in plain English. It answers from those documents, shows the document, section, page, and supporting quote, and says when the documents do not contain enough information.
 
-## Run from a clean checkout
+## Run the project
 
 You need Docker with Compose and an OpenAI API key.
 
-1. Copy the environment template:
+1. Create your local environment file:
 
    ```bash
    cp .env.example .env
    ```
 
-2. Add the required local credentials to `.env`. At minimum, set `OPENAI_API_KEY`. Keep the configured model names and 1,024 embedding dimensions unchanged.
+2. Open `.env` and replace `your-openai-api-key` with your OpenAI API key. Keep this file private.
 
-3. Start the stack:
+3. Start the application:
 
    ```bash
    docker compose up --build
    ```
 
-Compose starts PostgreSQL with pgvector, applies the migration, ingests unchanged corpus files only once, then starts FastAPI and Next.js.
+Wait for the services to finish starting, then open <http://localhost:3000>.
 
-- Frontend: <http://localhost:3000>
-- Backend health: <http://localhost:8000/health>
+- Application: <http://localhost:3000>
+- Backend health check: <http://localhost:8000/health>
 - Question endpoint: `POST http://localhost:8000/api/questions`
 
-`BACKEND_HOST_PORT` and `FRONTEND_HOST_PORT` may be changed when an isolated test stack must run beside the default stack.
+Stop the application with:
 
-Stop the stack with `docker compose down`. This keeps the named PostgreSQL volume.
+```bash
+docker compose down
+```
 
-## Selected documents
+Your imported documents and question history remain in the local database when the application stops.
 
-`policy_corpus/assignment-files.txt` fixes the ingestion set to these six PDFs:
+## How it works
+
+1. [Docling](https://github.com/docling-project/docling) reads each PDF and keeps useful details such as headings, tables, and page numbers.
+2. Docling's `HybridChunker` groups related text into passages of about 500 tokens. This is usually a few paragraphs.
+3. OpenAI's `text-embedding-3-large` model turns each passage into a **1,024-dimensional vector**, a list of 1,024 numbers that represents its meaning. The project stores each passage and its vector in PostgreSQL using **pgvector**.
+4. When you ask a question, the same OpenAI model creates a numerical representation of the question. The application compares it with the stored passages and selects the five closest matches.
+5. `gpt-5.6-luna` answers using only those matches. The application adds the document, section, page, and quote from the database. If the matches do not support an answer, it returns a clear refusal instead of guessing.
+
+The final question and response are saved in the local database.
+
+Only PDFs listed in [policy_corpus/assignment-files.txt](policy_corpus/assignment-files.txt) are imported. OCR is disabled, so the project works with text-based PDFs rather than scanned images. 
+
+Each PDF has a content fingerprint. When the application restarts, it compares the current fingerprint with the stored one. If the fingerprint has not changed, the PDF is skipped instead of being read and embedded again.
+
+## Documents included
 
 - `NFS-POL-001_v2.1_Data_Protection_and_Privacy_Policy.pdf`
 - `NFS-POL-005_v1.2_Third_Party_Risk_and_Incident_Response_Policy.pdf`
@@ -41,66 +57,65 @@ Stop the stack with `docker compose down`. This keeps the named PostgreSQL volum
 - `NFS-SOP-001_v2.1_Incident_Response_Runbook.pdf`
 - `NFS-SOP-003_v1.2_Data_Subject_Request_Handling_Procedure.pdf`
 
-Only manifest files are ingested. Each file is keyed by its SHA-256 content hash, so a restart skips unchanged content.
+Ten ready-to-use questions are available in [sample-questions.md](sample-questions.md).
 
 ## What was built
 
-- One Next.js question screen with loading, error, answer, confidence, citation, and abstention states.
-- One FastAPI question endpoint and a database-backed health endpoint.
-- PostgreSQL tables for documents, chunks, 1,024-dimensional vectors, and query history.
-- Direct PDF conversion with Docling and structure-aware chunking with `HybridChunker`.
-- cosine retrieval over the five nearest chunks.
-- One structured `gpt-5.6-luna` response per supported question.
-- Server-side citation validation and fixed abstention response.
-- Eight evaluation cases: five answerable and three unsupported.
+- A simple browser page for asking questions and reading answers.
+- A Python service that finds evidence, creates answers, checks citations, and saves question history.
+- A PostgreSQL database containing documents, passages, search data, and saved responses.
+- Automatic import for the six selected PDFs.
+- A clear refusal when the documents do not support an answer.
+- An eight-question evaluation with five answerable and three unsupported cases.
 
-Sample manual questions are in `sample-questions.md`.
+## Built with
 
-## Chunking, retrieval, and answers
+- Next.js, React, and TypeScript for the browser page.
+- FastAPI, Pydantic, and SQLAlchemy for the Python service.
+- PostgreSQL with pgvector for storage and meaning-based search.
+- [Docling](https://github.com/docling-project/docling) for reading and dividing PDFs.
+- `text-embedding-3-large` at 1,024 dimensions for search.
+- `gpt-5.6-luna` for answers.
+- Docker Compose for local setup.
 
-Ingestion creates one Docling converter and chunker per run. OCR is disabled. The OpenAI tokenizer for `text-embedding-3-large` targets about 500 tokens and merges peer chunks. Stored quotes use the original chunk text; embeddings use Docling's contextualized text so headings influence retrieval.
+## How answers stay grounded
 
-Each chunk stores its order, deepest heading, and first available PDF page. If a chunk spans pages, the lowest page is displayed. Ingestion fails rather than inventing a page when Docling provides no provenance.
+The answer model receives the question and the five selected passages, with instructions to use only that material. It returns answer text, confidence, and the IDs of the passages it used.
 
-Questions use the same embedding model and dimension as the corpus. Retrieval performs an exact pgvector cosine-distance query and returns at most five chunks above `RETRIEVAL_MIN_SIMILARITY`.
+The server checks every passage ID. It then builds each citation from stored document information rather than trusting the model to write source details. A factual answer without a valid citation is replaced with:
 
-The answer model receives only the question and retrieved evidence. Its structured result contains answer text, cited chunk IDs, confidence, and an insufficient-evidence flag. The backend rejects missing or unknown chunk IDs and builds citations from stored database metadata, not model-written source fields. Insufficient retrieval or an invalid model citation returns `INSUFFICIENT_EVIDENCE` with no citations.
+> I could not find enough evidence in the provided documents to answer this question.
 
-## Models and expected cost
+This approach reduces unsupported answers, but it does not guarantee that every sentence is correct.
 
-The assignment fixes `text-embedding-3-large` at 1,024 dimensions and `gpt-5.6-luna` for synthesis. As of August 14, 2026, OpenAI's standard pricing is $0.13 per million embedding tokens, $0.20 per million short-context `gpt-5.6-luna` input tokens, and $1.20 per million output tokens. See the [embedding model page](https://developers.openai.com/api/docs/models/text-embedding-3-large) and [API pricing](https://developers.openai.com/api/docs/pricing).
+## Models and cost
 
-The current corpus produces 87 chunks. At the 500-token target, embedding all chunks costs about $0.006. An eight-case evaluation costs about $0.0072 for synthesis when each call uses roughly 3,000 input tokens and 250 output tokens, plus a negligible amount for query embeddings. Both estimates remain below one cent. Actual cost depends on extracted text, generated output, and whether weak retrieval causes the backend to abstain before synthesis.
+The models used are `text-embedding-3-large` and `gpt-5.6-luna`.
 
-## Evaluation
+As of August 14, 2026, OpenAI lists embedding input at $0.13 per million tokens. Standard short-context `gpt-5.6-luna` pricing is $0.20 per million input tokens and $1.20 per million output tokens. See the [embedding model page](https://developers.openai.com/api/docs/models/text-embedding-3-large) and [API pricing](https://developers.openai.com/api/docs/pricing).
 
-Run the real evaluation inside the backend container:
+The six PDFs produce 87 passages. Importing them costs about $0.006. Running all eight evaluation questions costs about $0.0072 for answer generation, plus a small amount for question embeddings. Both estimates are below one cent, though the exact cost depends on text length and answer length.
+
+## Evaluation results
+
+Run the real evaluation with:
 
 ```bash
-docker compose exec backend python /app/evals/run.py
+`docker compose exec backend python /app/evals/run.py`
 ```
 
-The script runs the real retrieval and answer services and prints each case plus:
+The evaluation ran against a fresh local database on August 14, 2026.
 
-- retrieval hit rate over the five answerable cases;
-- citation accuracy over the five answerable cases;
-- refusal accuracy over the three unsupported cases; and
-- answer success rate over the five answerable cases.
+| Measure | What it checks | Result |
+| --- | --- | --- |
+| Retrieval hit rate | The expected document and section were among the five selected passages. | 5/5 (100%) |
+| Citation accuracy | The answer cited selected evidence from the expected source. | 5/5 (100%) |
+| Refusal accuracy | Unsupported questions received a refusal. | 3/3 (100%) |
+| Answer success rate | Supported questions received a non-empty answer with a citation. | 5/5 (100%) |
 
-The real evaluation ran against a fresh isolated database on August 14, 2026:
+All eight cases passed.
 
-| Metric | Result |
-| --- | --- |
-| Retrieval hit rate | 5/5 (100%) |
-| Citation accuracy | 5/5 (100%) |
-| Refusal accuracy | 3/3 (100%) |
-| Answer success rate | 5/5 (100%) |
-
-All eight cases passed. The same metric logic also has mocked coverage so failures can be tested without paid calls.
-
-## Local checks
-
-Install local development dependencies, then run the focused checks:
+## Developer checks
 
 ```bash
 cd backend
@@ -115,50 +130,32 @@ npm run build
 
 Verified on August 14, 2026:
 
-- backend: 19 passed;
-- frontend lint: passed;
-- frontend production build: passed; and
-- selected corpus in the current database: 6 documents and 87 ordered chunks, all with section, page, and 1,024-dimensional vector metadata.
+- Backend tests: 19 passed.
+- Frontend lint: passed.
+- Frontend production build: passed.
+- Database check: 6 documents and 87 passages, each with section, page, and 1,024-number search data.
 
-## V0 acceptance status
+## Limits
 
-This table records the final V0 verification completed on August 14, 2026. All 11 acceptance items passed.
+- The application answers only from the six included PDFs.
+- Scanned or damaged PDFs may fail because OCR and backup parsers are not included.
+- V0 does not decide which policy wins when two documents conflict, and it does not manage document versions.
+- Search is tuned for this small set of 87 passages. A larger document library would need a different search design.
+- A question may be refused when its wording is too different from the relevant policy text.
+- Citations show which passages were used, but there is no second AI model checking every claim.
 
-| Acceptance item | Status | Evidence |
-| --- | --- | --- |
-| `docker compose up --build` starts database, backend, and frontend | PASS | `docker compose ps` reports all three long-running services healthy; migration `0001` is applied. |
-| Docling converts every selected PDF into ordered chunks with section and page metadata | PASS | `backend/tests/test_ingestion_pdfs.py`; full backend suite passed. |
-| Selected PDFs are stored and searchable in PostgreSQL | PASS | Database audit found 6 manifest documents and 87 chunks with 1,024-dimensional vectors. |
-| A browser question reaches FastAPI and displays an answer | PASS | A real Playwright browser submission returned `POST /api/questions` 200 and visibly rendered a high-confidence answer. |
-| Every supported answer displays a stored document and section citation | PASS | The browser displayed two citations with document, section, page, and quote fields that matched the FastAPI JSON. |
-| An outside-corpus question clearly abstains without unsupported text | PASS | All 3 real unsupported evaluation cases abstained. |
-| Responses always match the documented schema | PASS | `backend/tests/test_answering.py` and `backend/tests/test_questions.py`. |
-| Query history is stored in PostgreSQL | PASS | Endpoint test verifies persistence; the current database contains query records. |
-| The eight-case evaluation reports all four metrics | PASS | Real isolated run: retrieval 5/5, citations 5/5, refusals 3/3, answers 5/5. |
-| `.env` and credentials are absent from Git | PASS | `.gitignore`, `git check-ignore -v .env`, and `git ls-files .env`. |
-| README setup works from a clean checkout | PASS | An isolated source snapshot created a new Compose project and volume, applied migration `0001`, ingested 6 PDFs into 87 chunks, and started healthy services on alternate ports. |
+## What V0 leaves out
 
-Final V0 audit: 11 PASS, 0 NOT VERIFIED.
+It focuses on the smallest complete question-and-answer workflow. V0 therefore does not include -
 
-## Limits and assumptions
+ user accounts, document uploads, OCR, document management, policy approval workflows, advanced search and reranking, a second verification model, sessions, streaming responses, analytics, deployment configuration, or a polished design.
 
-- The six checked-in, text-based PDFs are the only trusted corpus. V0 does not resolve conflicting policy authority or document versions.
-- Docling runs without OCR or a fallback parser. A scanned or malformed PDF may fail ingestion.
-- Exact vector search is suitable for 87 chunks, not a large corpus.
-- A fixed similarity threshold may miss paraphrases or pass weak matches. The answer model remains responsible for refusing retrieved text that does not answer the question.
-- Citations prove which stored chunks were used. V0 does not run a second model to verify every claim in the prose.
-- The application is a local demonstration, not legal advice or a production compliance control.
+## What production would need
 
-## Intentionally left out
+Production work will follow the V1 and V2 plan in [technical-architecture.md](docs/technical-architecture.md). V1 adds more reliable PDF processing, document version and scope handling, combined keyword and vector search, a second relevance check, answer verification, retry mechanism, streamed responses, managed database backup, stronger evaluation gates, and deployment. After V1 passes its release checks, V2 adds human review for approved and rejected answers, along with per-query records for prompts, response time, token use, cost, and errors. The detailed execution of both versions will follow the architecture and implementation sequence defined in that document.
 
-V0 has no authentication, uploads, corpus administration, OCR fallback, document versioning, authority resolution, hybrid retrieval, reranking, approximate vector index, verification-model call, agent loop, sessions, streaming, review workflow, analytics, deployment configuration, or polished design. These items are outside the V0 scope features.
+Quality checks should run after any change to documents, models, prompts, search settings, or passage size. Teams should track source matching, citation accuracy, refusal accuracy, and answer success separately. Low-confidence answers and refusals should also be reviewed by people.
 
-## Production considerations
+## AI coding tool used
 
-A production version would need managed PostgreSQL and backups, secret management, TLS, network controls, authentication and authorization, rate limits, provider retry policy, background ingestion, audit-ready operational logs, and a controlled document publication process. It would also need explicit retention rules for query history and a reviewed policy-authority model before serving regulated decisions.
-
-Quality monitoring should rerun a versioned evaluation set after changes to documents, models, prompts, chunking, or thresholds. Track retrieval hit rate, citation accuracy, refusal accuracy, and answer success separately. Review a sample of low-confidence answers and refusals, and alert on regressions rather than combining the measures into one score.
-
-## AI coding tools
-
-OpenAI Codex was used to inspect the repository, implement the V0 code and tests, run local checks, and draft this README. It helped keep the API, database, frontend, and evaluation contracts consistent. It also made a few environment assumptions that needed correction, including trying the safe default database user instead of the local Compose user and trying to run `pytest` in the production image, which intentionally excludes development dependencies. The fixed evaluation cases and all generated code still require human review.
+Codex was used throughout the project to implement this project, write code and tests, run local checks, and draft this README.
