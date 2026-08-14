@@ -18,6 +18,7 @@ RUN apt-get update \
 
 COPY backend/ ./
 COPY policy_corpus/ /app/policy_corpus/
+COPY evals/ /app/evals/
 
 ENV PATH="/app/backend/.venv/bin:$PATH"
 

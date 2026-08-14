@@ -1,0 +1,52 @@
+[
+  {
+    "id": "lawful-processing-consent",
+    "question": "What lawful bases may Northwind Financial Services rely on when processing personal data, and what is required for valid consent?",
+    "answerable": true,
+    "expected_document": "NFS-POL-001_v2.1_Data_Protection_and_Privacy_Policy",
+    "expected_section": "3. Lawful Processing and Consent"
+  },
+  {
+    "id": "vendor-due-diligence-frequency",
+    "question": "How often must Critical, High, Medium, and Low tier vendors complete due diligence?",
+    "answerable": true,
+    "expected_document": "NFS-POL-005_v1.2_Third_Party_Risk_and_Incident_Response_Policy",
+    "expected_section": "Annexure B - Vendor Tier Criteria"
+  },
+  {
+    "id": "regulatory-change-freeze",
+    "question": "What change freeze applies before a regulatory submission deadline, and who may approve an emergency change during that freeze?",
+    "answerable": true,
+    "expected_document": "NFS-REG-001_v1.1_Regulatory_Reporting_Calendar",
+    "expected_section": "2. Change Freeze"
+  },
+  {
+    "id": "severity-one-first-hour",
+    "question": "What actions and role assignments are required during the first 60 minutes of a Severity 1 incident?",
+    "answerable": true,
+    "expected_document": "NFS-SOP-001_v2.1_Incident_Response_Runbook",
+    "expected_section": "Annexure A - First 60 Minutes Checklist (Severity 1)"
+  },
+  {
+    "id": "access-request-deadline",
+    "question": "Within how many calendar days must an access request be fulfilled, what extension is allowed for a complex request, and when must the requester be notified?",
+    "answerable": true,
+    "expected_document": "NFS-SOP-003_v1.2_Data_Subject_Request_Handling_Procedure",
+    "expected_section": "4. Fulfilment"
+  },
+  {
+    "id": "incident-external-law-firm",
+    "question": "Which named external law firm must be contacted for a Severity 1 incident?",
+    "answerable": false
+  },
+  {
+    "id": "access-request-email-address",
+    "question": "What email address should a customer use to submit an access request?",
+    "answerable": false
+  },
+  {
+    "id": "late-regulatory-filing-fine",
+    "question": "What monetary fine is imposed when a regulatory return is filed late?",
+    "answerable": false
+  }
+]
