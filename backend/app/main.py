@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.health import router as health_router
+from app.api.questions import router as questions_router
 from app.common.config import get_settings
 
 
@@ -16,6 +17,7 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type"],
     )
     app.include_router(health_router)
+    app.include_router(questions_router)
     return app
 
 
